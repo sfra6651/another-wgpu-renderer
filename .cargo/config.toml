@@ -1,0 +1,6 @@
+# The bundled SDL2 source ships an old `cmake_minimum_required`, which CMake
+# 3.31+/4.x refuses to configure. This env var tells CMake to assume a 3.5
+# policy baseline so the bundled build configures cleanly. Applied to every
+# `cargo` invocation in this project so builds "just work".
+[env]
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"
