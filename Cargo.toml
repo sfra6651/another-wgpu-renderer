@@ -1,5 +1,5 @@
 [package]
-name = "game-40k"
+name = "another-wgpu-renderer"
 version = "0.1.0"
 edition = "2024"
 

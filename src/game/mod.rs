@@ -5,4 +5,6 @@
 pub mod camera;
 pub mod camera_controller;
 pub mod entity;
+pub mod floor;
+pub mod models;
 pub mod world;

@@ -12,20 +12,21 @@ mod renderer;
 use anyhow::anyhow;
 use sdl2::event::{Event, WindowEvent};
 use sdl2::keyboard::Keycode;
+use sdl2::mouse::MouseButton;
 
 use renderer::WgpuRenderer;
 
 use crate::game::world::World;
 
 fn main() -> anyhow::Result<()> {
-  env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,game_40k=info"))
+  env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,another_wgpu_renderer=info"))
     .init();
 
   // --- window ---
   let sdl = sdl2::init().map_err(|e| anyhow!(e))?;
   let video = sdl.video().map_err(|e| anyhow!(e))?;
   let window = video
-    .window("game-40k", 1920, 1080)
+    .window("another-wgpu-renderer", 1920, 1080)
     .position_centered()
     .metal_view()
     .build()?;
@@ -60,6 +61,17 @@ fn main() -> anyhow::Result<()> {
         Event::KeyUp {
           keycode: Some(key), ..
         } => world.handle_key(key, false),
+        Event::MouseButtonDown {
+          mouse_btn: MouseButton::Right,
+          ..
+        } => world.set_orbiting(true),
+        Event::MouseButtonUp {
+          mouse_btn: MouseButton::Right,
+          ..
+        } => world.set_orbiting(false),
+        Event::MouseMotion { xrel, yrel, .. } => {
+          world.orbit_camera(xrel as f32, yrel as f32)
+        }
         Event::Window {
           win_event: WindowEvent::Resized(..) | WindowEvent::SizeChanged(..),
           ..

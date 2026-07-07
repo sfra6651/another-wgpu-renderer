@@ -1,4 +1,4 @@
-# game-40k — Architecture Spec
+# another-wgpu-renderer — Architecture Spec
 
 An isometric action-RPG (Diablo/PoE style) built on a **swappable renderer**.
 The guiding rule: the game speaks its own domain + plain math; the renderer owns

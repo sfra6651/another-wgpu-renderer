@@ -30,6 +30,13 @@ pub struct TextureHandle(u32);
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MaterialHandle(u32);
 
+/// Opaque handle to an uploaded model: a whole `.obj`, split internally into one
+/// or more drawable parts. This is the unit the game references — entities hold a
+/// `ModelHandle`, never its parts. `Default` exists only so a model registry can
+/// pre-size a handle array; real values come from [`WgpuRenderer::load_model_obj`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ModelHandle(u32);
+
 /// The vertex format shared by the asset loader and the shaders.
 ///
 /// It lives in the contract because asset data must be produced in exactly the
@@ -76,11 +83,12 @@ pub struct Light {
   pub color: [f32; 3],
 }
 
-/// One thing to draw this frame: a mesh + material at a transform.
+/// One thing to draw this frame: a whole model at a transform. Splitting the
+/// model into its mesh+material parts is the renderer's job (see `render`); the
+/// game only ever names the model and where to put it.
 #[derive(Copy, Clone)]
 pub struct Renderable {
-  pub mesh: MeshHandle,
-  pub material: MaterialHandle,
+  pub model: ModelHandle,
   /// Model matrix (world transform).
   pub transform: [[f32; 4]; 4],
 }
@@ -96,6 +104,10 @@ pub struct FrameView<'a> {
 
 /// Maximum simultaneous lights. Matches the array size in `shader.wgsl`.
 const MAX_LIGHTS: usize = 16;
+
+/// Initial instance-buffer capacity (in instances). Grows on demand; this just
+/// avoids a reallocation for typical scenes.
+const INITIAL_INSTANCE_CAPACITY: u32 = 256;
 
 const IDENTITY: [[f32; 4]; 4] = [
   [1.0, 0.0, 0.0, 0.0],
@@ -151,6 +163,17 @@ struct GpuMaterial {
   bind_group: wgpu::BindGroup,
 }
 
+/// One drawable part of a model: a mesh drawn with a material. A model is just
+/// its list of parts; the split mirrors how the source `.obj` is carved up.
+struct ModelPart {
+  mesh: MeshHandle,
+  material: MaterialHandle,
+}
+
+struct Model {
+  parts: Vec<ModelPart>,
+}
+
 /// The concrete wgpu implementation of [`Renderer`].
 pub struct WgpuRenderer {
   surface: wgpu::Surface<'static>,
@@ -168,6 +191,12 @@ pub struct WgpuRenderer {
   lights_buffer: wgpu::Buffer,
   lights_bind_group: wgpu::BindGroup,
 
+  // Per-frame instance data. Persistent + rewritten each frame (never
+  // reallocated unless the object count outgrows `instance_capacity`), so the
+  // render loop does no per-frame GPU allocation.
+  instance_buffer: wgpu::Buffer,
+  instance_capacity: u32,
+
   // Kept so materials can be built after construction.
   texture_bind_group_layout: wgpu::BindGroupLayout,
 
@@ -175,6 +204,7 @@ pub struct WgpuRenderer {
   meshes: Vec<GpuMesh>,
   textures: Vec<Texture>,
   materials: Vec<GpuMaterial>,
+  models: Vec<Model>,
 }
 
 impl WgpuRenderer {
@@ -339,6 +369,8 @@ impl WgpuRenderer {
       }],
     });
 
+    let instance_buffer = create_instance_buffer(&device, INITIAL_INSTANCE_CAPACITY);
+
     let depth_texture = Texture::create_depth_texture(&device, &config, "depth_texture");
 
     // --- the one render pipeline (textured + lit) ---
@@ -379,10 +411,13 @@ impl WgpuRenderer {
       camera_bind_group,
       lights_buffer,
       lights_bind_group,
+      instance_buffer,
+      instance_capacity: INITIAL_INSTANCE_CAPACITY,
       texture_bind_group_layout,
       meshes: Vec::new(),
       textures: Vec::new(),
       materials: Vec::new(),
+      models: Vec::new(),
     })
   }
 
@@ -495,7 +530,56 @@ impl WgpuRenderer {
     }
   }
 
-  pub fn load_model_obj(&mut self) {}
+  /// Load an OBJ model from `assets/<path>`, upload all of its meshes and
+  /// textures to the GPU, and return a handle to it. This is the only call the
+  /// game makes to get a model onto the GPU — everything it touches (meshes,
+  /// textures, materials, parts) is private bookkeeping.
+  pub async fn load_model_obj(&mut self, path: &str) -> anyhow::Result<ModelHandle> {
+    let model = crate::assets::load_model(path).await?;
+
+    // Upload each material's texture and build its bind group.
+    let materials: Vec<MaterialHandle> = model
+      .materials
+      .iter()
+      .map(|m| {
+        let diffuse = self.load_texture(&m.diffuse);
+        self.create_material(&MaterialDesc { diffuse })
+      })
+      .collect();
+
+    // Upload each mesh, pairing it with the material it's drawn with.
+    let parts = model
+      .meshes
+      .iter()
+      .map(|m| ModelPart {
+        mesh: self.load_mesh(&m.data),
+        material: materials[m.material],
+      })
+      .collect();
+
+    let handle = ModelHandle(self.models.len() as u32);
+    self.models.push(Model { parts });
+    Ok(handle)
+  }
+
+  /// Build a one-part model from a single mesh painted a solid `color`, uploaded
+  /// as a 1x1 texture. For primitives — floors, debug shapes — that don't come
+  /// from an asset file.
+  pub fn create_solid_model(&mut self, mesh: &MeshData, color: [u8; 4]) -> ModelHandle {
+    let diffuse = self.load_texture(&TextureData {
+      width: 1,
+      height: 1,
+      rgba: color.to_vec(),
+    });
+    let material = self.create_material(&MaterialDesc { diffuse });
+    let part = ModelPart {
+      mesh: self.load_mesh(mesh),
+      material,
+    };
+    let handle = ModelHandle(self.models.len() as u32);
+    self.models.push(Model { parts: vec![part] });
+    handle
+  }
 
   pub fn render(&mut self, frame: FrameView) -> anyhow::Result<()> {
     if !self.is_surface_configured {
@@ -516,15 +600,17 @@ impl WgpuRenderer {
       })
       .collect();
 
-    let instance_buffer = (!instances.is_empty()).then(|| {
+    // Grow the persistent instance buffer only if this frame needs more room
+    // than it has; otherwise just overwrite its contents. No per-frame alloc.
+    if instances.len() as u32 > self.instance_capacity {
+      self.instance_capacity = instances.len() as u32;
+      self.instance_buffer = create_instance_buffer(&self.device, self.instance_capacity);
+    }
+    if !instances.is_empty() {
       self
-        .device
-        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-          label: Some("instance_buffer"),
-          contents: bytemuck::cast_slice(&instances),
-          usage: wgpu::BufferUsages::VERTEX,
-        })
-    });
+        .queue
+        .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
+    }
 
     let output = match self.surface.get_current_texture() {
       wgpu::CurrentSurfaceTexture::Success(t) => t,
@@ -585,16 +671,21 @@ impl WgpuRenderer {
       pass.set_bind_group(1, &self.camera_bind_group, &[]);
       pass.set_bind_group(2, &self.lights_bind_group, &[]);
 
-      if let Some(instance_buffer) = &instance_buffer {
-        pass.set_vertex_buffer(1, instance_buffer.slice(..));
+      if !instances.is_empty() {
+        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+        // Each object is one model instance; expand it into a draw call per
+        // part, all sharing this object's single instance slot.
         for (i, object) in frame.objects.iter().enumerate() {
-          let mesh = &self.meshes[object.mesh.0 as usize];
-          let material = &self.materials[object.material.0 as usize];
-          pass.set_bind_group(0, &material.bind_group, &[]);
-          pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-          pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
           let instance = i as u32;
-          pass.draw_indexed(0..mesh.num_indices, 0, instance..instance + 1);
+          let model = &self.models[object.model.0 as usize];
+          for part in &model.parts {
+            let mesh = &self.meshes[part.mesh.0 as usize];
+            let material = &self.materials[part.material.0 as usize];
+            pass.set_bind_group(0, &material.bind_group, &[]);
+            pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+            pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.num_indices, 0, instance..instance + 1);
+          }
         }
       }
     }
@@ -603,6 +694,17 @@ impl WgpuRenderer {
     output.present();
     Ok(())
   }
+}
+
+/// Allocate an instance buffer that can hold `capacity` instances. Written via
+/// `queue.write_buffer` each frame, so it needs `COPY_DST`.
+fn create_instance_buffer(device: &wgpu::Device, capacity: u32) -> wgpu::Buffer {
+  device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("instance_buffer"),
+    size: capacity as u64 * std::mem::size_of::<InstanceRaw>() as u64,
+    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+    mapped_at_creation: false,
+  })
 }
 
 /// The normal matrix is the upper-left 3x3 of the model matrix. This is correct

@@ -35,9 +35,9 @@ fn assets_dir() -> PathBuf {
   Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")
 }
 
-/// Decode an image file under `assets/<rel_dir>/` into RGBA8.
-pub fn load_texture(rel_dir: &str, file: &str) -> Result<TextureData> {
-  let path = assets_dir().join(rel_dir).join(file);
+/// Decode an image file at `<dir>/<file>` into RGBA8.
+fn load_texture(dir: &Path, file: &str) -> Result<TextureData> {
+  let path = dir.join(file);
   let bytes = std::fs::read(&path)
     .map_err(|e| anyhow::anyhow!("reading texture {}: {e}", path.display()))?;
   let img = image::load_from_memory(&bytes)?;
@@ -49,10 +49,11 @@ pub fn load_texture(rel_dir: &str, file: &str) -> Result<TextureData> {
   })
 }
 
-/// Load an OBJ (and its referenced MTL + textures) from `assets/<rel_dir>/`.
-pub async fn load_model(rel_dir: &str, obj_file: &str) -> Result<CpuModel> {
-  let dir = assets_dir().join(rel_dir);
-  let obj_path = dir.join(obj_file);
+/// Load an OBJ (and its referenced MTL + textures) from `assets/<rel_path>`.
+/// Textures and the MTL are resolved relative to the OBJ's own directory.
+pub async fn load_model(rel_path: &str) -> Result<CpuModel> {
+  let obj_path = assets_dir().join(rel_path);
+  let dir = obj_path.parent().map(Path::to_path_buf).unwrap_or_else(assets_dir);
   let obj_text = std::fs::read_to_string(&obj_path)
     .map_err(|e| anyhow::anyhow!("reading obj {}: {e}", obj_path.display()))?;
   let mtl_dir = dir.clone();
@@ -77,7 +78,7 @@ pub async fn load_model(rel_dir: &str, obj_file: &str) -> Result<CpuModel> {
   let mut materials = Vec::new();
   for m in obj_materials? {
     materials.push(CpuMaterial {
-      diffuse: load_texture(rel_dir, &m.diffuse_texture)?,
+      diffuse: load_texture(&dir, &m.diffuse_texture)?,
     });
   }
 

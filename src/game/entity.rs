@@ -1,27 +1,28 @@
 use cgmath::{Deg, InnerSpace, Quaternion, Rotation3, Vector3};
 
+use crate::renderer::ModelHandle;
+
 #[derive(Debug)]
 pub struct Entity {
   pub is_player: bool,
-  pub is_light: bool,
-  pub is_renderable: bool,
 
   pub position: Vector3<f32>,
   pub rotation: Quaternion<f32>,
-  pub renderable: usize,
-  pub light_color: [f32; 3],
+  /// `Some` => this entity is drawn with that model. The `Option` *is* the
+  /// "renderable" flag — a renderable is just an entity whose `model` is set.
+  pub model: Option<ModelHandle>,
+  /// `Some` => this entity emits a point light of that color.
+  pub light_color: Option<[f32; 3]>,
 }
 
 impl Entity {
   pub fn new() -> Entity {
     Entity {
       is_player: false,
-      is_light: false,
-      is_renderable: false,
       position: [0.0; 3].into(),
-      rotation: [1.0, 0.0, 0.0, 0.0].into(),
-      renderable: usize::MAX,
-      light_color: [0.0; 3],
+      rotation: [0.0, 0.0, 0.0, 1.0].into(),
+      model: None,
+      light_color: None,
     }
   }
   /// This entity's model (world) matrix.

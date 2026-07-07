@@ -33,6 +33,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "another-wgpu-renderer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "cgmath",
+ "env_logger",
+ "image",
+ "log",
+ "pollster",
+ "raw-window-handle",
+ "sdl2",
+ "tobj",
+ "wgpu",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.102"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -367,23 +384,6 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
-]
-
-[[package]]
-name = "game-40k"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "cgmath",
- "env_logger",
- "image",
- "log",
- "pollster",
- "raw-window-handle",
- "sdl2",
- "tobj",
- "wgpu",
 ]
 
 [[package]]
